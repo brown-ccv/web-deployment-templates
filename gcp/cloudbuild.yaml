@@ -1,20 +1,70 @@
+# ============================================================================
+# Cloud Build config for deploying a web app to Google Cloud Run
+# ============================================================================
+# What is this file?
+#   Cloud Build is Google's service for running automated build steps. This file
+#   tells it what to do. Each step runs inside its own container, one after
+#   another, and if a step fails the build stops.
+#
+# What does this file do?
+#   1. Builds a Docker image of your app (using the Dockerfile in your repo)
+#   2. Pushes that image to Artifact Registry (Google's image storage)
+#   3. Deploys the image to Cloud Run (Google's service for running containers)
+#
+# The defaults work as-is. Only the port (_PORT) must match your app; look for
+# "EDIT" comments below for anything else you might want to change.
+# ============================================================================
+
+# Substitutions are variables you can reuse in the steps below.
 substitutions:
+  # OPTIONAL: the default 'my-image' works fine, no change needed.
+  # Name of the Docker image (used in the Artifact Registry path).
+  # Only change it if you deploy several apps to the same project.
   _IMAGE_NAME: 'my-image'
+  # OPTIONAL: the default 'my-service' works fine, no change needed.
+  # Name of the Cloud Run service to create/update. Lowercase letters,
+  # numbers and dashes only. Only change it if you deploy several apps to
+  # the same project, otherwise they overwrite each other.
   _SERVICE_NAME: 'my-service'
-  _PORT: '8080' # must match the port exposed in Dockerfile
+  # EDIT (required): port your app listens on; must match the port exposed in
+  # your Dockerfile. 8080 works if your app already uses it.
+  _PORT: '8080'
 
 options:
+  # Send build logs only to Cloud Logging
   logging: CLOUD_LOGGING_ONLY
 
+# Steps run in order, top to bottom.
 steps:
+  # Step 1: Build the image from the Dockerfile in the repo root
   - name: 'gcr.io/cloud-builders/docker'
+    # The image path has the form: REGION-docker.pkg.dev/PROJECT/REPOSITORY/IMAGE:TAG
+    # The region (us-central1) and repository (cloud-run-source-deploy) are
+    # fixed here and repeated in steps 2 and 3. The repository must already
+    # exist in Artifact Registry (Cloud Run creates it the first time you deploy
+    # from source; otherwise create it yourself), or the push will fail.
     args: ['build', '-t', 'us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/${_IMAGE_NAME}:latest', '.']
     env:
-      - 'DOCKER_BUILDKIT=1'
+      - 'DOCKER_BUILDKIT=1' # Use Docker's faster, modern build engine
 
+  # Step 2: Push the image to Artifact Registry
   - name: 'gcr.io/cloud-builders/docker'
     args: ['push', 'us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/${_IMAGE_NAME}:latest']
 
+  # Step 3: Deploy the image to Cloud Run
+  # Overview: this runs "gcloud run deploy", which tells Cloud Run to run the
+  # image from step 2 as a web service. Cloud Run creates the service if it
+  # doesn't exist yet, or updates it to the new image if it does. When the step
+  # finishes, your app is live at a public URL.
+  #
+  # You don't need to change anything in this step. We chose these settings on
+  # purpose: a simple, low-cost setup that works for most small apps.
+  #
+  # Changing them is more advanced (for example, connecting a database,
+  # mounting a volume, or adding environment variables or secrets). Some of
+  # these also need setup outside this file, such as permissions. If you need
+  # one, find the flag you want in the Cloud Run docs for "gcloud run deploy"
+  # and add it to the args below.
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     entrypoint: 'gcloud'
     args:
@@ -22,11 +72,19 @@ steps:
       - 'deploy'
       - '${_SERVICE_NAME}'
       - '--image=us-central1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/${_IMAGE_NAME}:latest'
+      # Where the service runs
       - '--region=us-central1'
+      # Makes the service publicly accessible without logging in
       - '--no-invoker-iam-check'
+      # Scaling: 0 means it shuts down when idle so you aren't charged, and
+      # max 1 means it never runs more than one copy at a time (caps cost).
+      # The downside is a short delay (cold start) on the first request after idle.
       - '--min-instances=0'
       - '--max-instances=1'
+      # Size of each running copy: 1 CPU and 512 MiB of memory
       - '--cpu=1'
       - '--memory=512Mi'
+      # Gives extra CPU while the app starts up, to speed up startup
       - '--cpu-boost'
-      - '--port={_PORT}'
+      # Port the app listens on (comes from _PORT at the top of the file)
+      - '--port=${_PORT}'
